@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>接続テスト</title>
+<style>
+body{font:15px system-ui,sans-serif;margin:0;padding:16px;background:#282B36;color:#EDEFF5}
+input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #424A5A;background:#313543;color:#EDEFF5;width:100%;box-sizing:border-box;margin:6px 0}
+button{background:#5AA9FF;color:#101820;font-weight:700;border:0}
+pre{white-space:pre-wrap;word-break:break-all;background:#1c1e26;padding:10px;border-radius:8px;font-size:12px}
+</style></head><body>
+<h3>Tootline 接続テスト</h3>
+<input id="host" value="my.best-friends.chat">
+<button id="b1">1. サーバーに接続できるか調べる</button>
+<button id="b2">2. ログインする</button>
+<button id="b3">3. タイムラインを読み込む</button>
+<button id="cp">結果をコピー</button>
+<pre id="out">ここに結果が出ます</pre>
+<script>
+const $ = (s) => document.querySelector(s);
+const out = $('#out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+const base = () => 'https://' + $('#host').value.trim();
+const redirect = location.origin + location.pathname;
+const S = (k, v) => { try { if (v === undefined) return sessionStorage.getItem(k) || localStorage.getItem(k); localStorage.setItem(k, v); } catch {} };
+async function probe(url, opt) {
+  try {
+    const r = await fetch(url, opt);
+    const t = await r.text();
+    log(`${opt && opt.method || 'GET'} ${url.replace(base(), '')} → ${r.status}`, `(${t.length}文字)`);
+    log(t.slice(0, 1800).replace(/("(?:access|refresh)_token"\s*:\s*")[^"]+/g, '$1(非表示)'));
+    try { return { r, j: JSON.parse(t) }; } catch { return { r, t }; }
+  } catch (e) { log(`${url.replace(base(), '')} → 失敗: ${e.message}  (ブラウザから通信できない可能性)`); return null; }
+}
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+$('#b1').onclick = async () => {
+  out.textContent = '';
+  await probe(base() + '/.well-known/oauth-authorization-server');
+  await probe(base() + '/api/v1/instance');
+};
+$('#b2').onclick = async () => {
+  out.textContent = '';
+  const host = $('#host').value.trim(); S('host', host);
+  const reg = await probe(base() + '/oauth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Tootline', redirect_uris: [redirect], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none', scope: 'read write' }) });
+  const id = reg && reg.j && reg.j.client_id;
+  if (!id) { log('\n→ アプリ登録に失敗しました。この画面を丸ごとコピーして送ってください。'); return; }
+  const ver = b64(crypto.getRandomValues(new Uint8Array(32)));
+  const chal = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ver)));
+  const state = b64(crypto.getRandomValues(new Uint8Array(12)));
+  S('cid', id); S('ver', ver); S('state', state);
+  const q = new URLSearchParams({ response_type: 'code', client_id: id, redirect_uri: redirect, code_challenge: chal, code_challenge_method: 'S256', scope: 'read write', state });
+  location.href = base() + '/oauth/authorize?' + q;
+};
+$('#b3').onclick = async () => {
+  out.textContent = '';
+  const tok = S('at');
+  if (!tok) { log('先に「2. ログインする」を行ってください。'); return; }
+  const h = { headers: { Authorization: 'Bearer ' + tok } };
+  await probe(base() + '/api/v1/timelines/home?limit=2', h);
+  await probe(base() + '/api/v1/timelines/local?limit=1', h);
+  await probe(base() + '/api/v1/notifications?limit=1', h);
+  await probe(base() + '/api/v1/accounts/verify_credentials', h);
+};
+$('#cp').onclick = async () => { try { await navigator.clipboard.writeText(out.textContent); alert('コピーしました'); } catch { alert('コピーできませんでした。文字を長押しして選択してください'); } };
+(async () => {
+  const p = new URLSearchParams(location.search);
+  if (S('host')) $('#host').value = S('host');
+  if (p.get('code')) {
+    out.textContent = '';
+    history.replaceState(null, '', redirect);
+    if (p.get('state') !== S('state')) { log('state が一致しません(やり直してください)'); return; }
+    log('ログインから戻りました。トークンを取得します…');
+    const r = await probe(base() + '/oauth/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: p.get('code'), redirect_uri: redirect, client_id: S('cid'), code_verifier: S('ver') }) });
+    if (r && r.j && r.j.access_token) { S('at', r.j.access_token); log('\n→ ログイン成功。次に「3. タイムラインを読み込む」を押してください。(トークンは表示を省略しています)'); }
+  } else if (p.get('error')) { log('ログインでエラー: ' + p.get('error') + ' ' + (p.get('error_description') || '')); }
+})();
+</script></body></html>
