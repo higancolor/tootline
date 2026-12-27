@@ -4,7 +4,7 @@
 
 const APP_NAME = 'Tootline';
 const SCOPES = 'read write push';
-const VERSION = '2.1';
+const VERSION = '2.2';
 const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
 const POLL_MS = 30000;      // 画面を開いている間の取りこぼし確認の間隔
 const KEEP = 300;           // 1つのタイムラインに保持する最大件数
@@ -255,10 +255,11 @@ const OK_CLASS = new Set(['invisible', 'ellipsis', 'mention', 'hashtag', 'u-url'
 
 function withEmoji(text, emojis) {
   if (!emojis || !emojis.length || !text.includes(':')) return [text];
-  const map = new Map(emojis.map((e) => [e.shortcode, e.static_url || e.url]));
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const map = new Map(emojis.map((e) => [e.shortcode, still ? (e.static_url || e.url) : (e.url || e.static_url)]));
   const out = [];
   let last = 0;
-  for (const m of text.matchAll(/:([A-Za-z0-9_]+):/g)) {
+  for (const m of text.matchAll(/:([^\s:]{1,64}):/g)) {
     const url = map.get(m[1]);
     if (!url) continue;
     if (m.index > last) out.push(text.slice(last, m.index));
@@ -393,6 +394,24 @@ const isWide = () => window.matchMedia(WIDE_Q).matches;
   document.head.append(st);
 })();
 
+
+/* ---------- リアクションの見た目 / スマホでは投稿欄を下から出す(投稿が見える) ---------- */
+(function injectExtraStyles() {
+  const st = document.createElement('style');
+  st.textContent = `
+  .reacts { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+  .react { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--rule); border-radius: 999px; background: none; color: var(--ink); font-size: 14px; line-height: 1.2; cursor: pointer; }
+  .react .emoji { height: 1.25em; }
+  .react .rn { font-size: 12.5px; color: var(--sub); font-variant-numeric: tabular-nums; }
+  .react.me { border-color: var(--home); background: color-mix(in srgb, var(--home) 16%, transparent); }
+  .react.me .rn { color: var(--ink); font-weight: 700; }
+  .react:disabled { opacity: .5; }
+  @media (max-width: 899.98px) {
+    .composer { top: auto; bottom: 0; height: 58vh; border-radius: 16px 16px 0 0; border-top: 1px solid var(--rule); box-shadow: 0 -10px 30px rgba(0,0,0,.45); padding-top: 0; }
+  }`;
+  document.head.append(st);
+})();
+
 // 背景テーマ: 白 / 黒 / 動画色(青みのグレー)。選んだものを覚えておく
 const THEMES = {
   white: { name: '白', bg: '#F4F6F8', css: ':root, :root * { color-scheme: light; } :root { --bg:#F4F6F8; --surface:#FFFFFF; --ink:#101820; --sub:#5B6773; --rule:#DDE2E8; --home:#0B6BCB; --local:#138A5B; --notif:#D9530A; --danger:#C62828; }' },
@@ -494,6 +513,29 @@ function contentBlock(s) {
   return wrap;
 }
 
+// 絵文字リアクション(投稿の下に、絵文字ごとの数を並べる。押すと自分のリアクションを付け外しできる)
+function emojiNode(r) {
+  const img = r.emoji && (r.emoji.url || r.emoji.static_url);
+  if (img) return el('img', { class: 'emoji', src: img, alt: ':' + (r.shortcode || r.name) + ':', title: ':' + (r.shortcode || r.name) + ':', loading: 'lazy' });
+  return document.createTextNode(r.shortcode ? `:${r.shortcode}:` : r.name);
+}
+async function react(s, r, btn) {
+  btn.disabled = true;
+  try {
+    const upd = await api(`/api/v1/statuses/${s.id}/reaction`, r.me ? { method: 'DELETE' } : { method: 'PUT', body: { emoji: r.name } });
+    replaceStatus(upd.boost ? nSt(upd.boost) : upd);
+  } catch (e) { toast(`リアクションできませんでした: ${e.message}`); btn.disabled = false; }
+}
+function reactionsRow(s) {
+  const row = el('div', { class: 'reacts' });
+  for (const r of s.reactions) {
+    const b = el('button', { type: 'button', class: 'react' + (r.me ? ' me' : ''), 'aria-pressed': String(!!r.me) }, emojiNode(r), el('span', { class: 'rn', text: String(r.count) }));
+    b.addEventListener('click', () => react(s, r, b));
+    row.append(b);
+  }
+  return row;
+}
+
 function renderStatus(st, { notice } = {}) {
   const s = st.reblog || st;
   const a = s.account;
@@ -509,6 +551,7 @@ function renderStatus(st, { notice } = {}) {
   body.append(hd, contentBlock(s));
   const mb = mediaBlock(s); if (mb) body.append(mb);
   if (s.poll) body.append(el('div', { class: 'poll', text: '投票つき(このバージョンでは表示のみ・投票はブラウザで)' }));
+  if (s.reactions && s.reactions.length) body.append(reactionsRow(s));
   const acts = el('div', { class: 'acts' },
     actBtn('reply', '返信', s.replies_count, false, () => openCompose(s)),
     actBtn('boost', 'ブースト', s.reblogs_count, s.reblogged, (e) => toggle(s, 'reblog', e.currentTarget)),
@@ -533,7 +576,7 @@ function renderNotification(n) {
     return e;
   }
   let label = NOTICE[n.type] || (n.type || '通知');
-  if (n.type === 'reaction' && n.reaction && n.reaction.name) label += ` ${n.reaction.name}`;
+  if (n.type === 'reaction' && n.reaction) { const f = document.createDocumentFragment(); f.append(label, ' ', emojiNode(n.reaction)); label = f; }
   if (!n.account) return el('article', { class: 'post notice' }, el('span', { class: 'node' }), el('div', { class: 'pb' }, el('div', { class: 'content' }, label)));
   if (n.status) {
     const e = renderStatus(n.status, { notice: el('span', {}, whoNode(n.account), label) });
@@ -1022,9 +1065,10 @@ function updateCompose() {
 
 function fitComposer() {
   const v = window.visualViewport, c = $('#composer');
-  if (!v) return;
-  c.style.height = v.height + 'px';
-  c.style.top = v.offsetTop + 'px';
+  if (!v || window.matchMedia('(min-width: 900px)').matches) return;
+  const h = Math.round(Math.max(230, Math.min(v.height * 0.6, 470)));
+  c.style.height = h + 'px';
+  c.style.top = (v.offsetTop + v.height - h) + 'px';
 }
 if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', fitComposer);
@@ -1060,8 +1104,35 @@ async function shrinkImage(f, max = 2048) {
   } catch { return f; }
 }
 
-$('#cFile').addEventListener('change', async (e) => {
-  const files = [...e.target.files]; e.target.value = '';
+$('#cFile').addEventListener('change', (e) => { const files = [...e.target.files]; e.target.value = ''; addFiles(files); });
+
+// 貼り付け(Ctrl+V)とドラッグ&ドロップで添付
+function isMediaFile(f) { return f && /^(image|video)\//.test(f.type); }
+$('#cText').addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData ? e.clipboardData.files : [])].filter(isMediaFile);
+  if (!files.length) return;
+  e.preventDefault(); addFiles(files);
+});
+(function dropSetup() {
+  const box = $('#composer');
+  const has = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  box.addEventListener('dragover', (e) => { if (!has(e)) return; e.preventDefault(); box.classList.add('drop'); });
+  box.addEventListener('dragleave', (e) => { if (e.target === box || !box.contains(e.relatedTarget)) box.classList.remove('drop'); });
+  box.addEventListener('drop', (e) => {
+    if (!has(e)) return; e.preventDefault(); box.classList.remove('drop');
+    const files = [...e.dataTransfer.files].filter(isMediaFile);
+    if (files.length) addFiles(files); else toast('画像・動画のファイルをドロップしてください。');
+  });
+  // 欄の外に落としてもブラウザが画像を開いてしまわないようにする
+  window.addEventListener('dragover', (e) => { if (has(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => { if (has(e)) e.preventDefault(); });
+  const st = document.createElement('style');
+  st.textContent = '.composer.drop { outline: 3px dashed var(--home); outline-offset: -6px; }';
+  document.head.append(st);
+})();
+
+async function addFiles(files) {
+  {
   for (const f of files) {
     if (C.media.length >= S.maxMedia) { toast(`添付は${S.maxMedia}つまでです。`); break; }
     const m = { id: null, file: f, alt: '' };
@@ -1081,7 +1152,8 @@ $('#cFile').addEventListener('change', async (e) => {
     }
     renderMedia(); updateCompose();
   }
-});
+  }
+}
 
 function renderMedia() {
   const box = $('#cMedia'); box.textContent = '';
