@@ -4,7 +4,7 @@
 
 const APP_NAME = 'Tootline';
 const SCOPES = 'read write push';
-const VERSION = '2.0';
+const VERSION = '2.1';
 const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
 const POLL_MS = 30000;      // 画面を開いている間の取りこぼし確認の間隔
 const KEEP = 300;           // 1つのタイムラインに保持する最大件数
@@ -365,6 +365,34 @@ html, body { overflow-x: hidden; }
 `;
 (function injectViewerStyles() { const st = document.createElement('style'); st.textContent = VW_CSS; document.head.append(st); })();
 
+
+/* ---------- パソコンなど広い画面: Mastodonの「高度なUI」のように、列を横に並べる ---------- */
+const WIDE_Q = '(min-width: 900px)';
+const isWide = () => window.matchMedia(WIDE_Q).matches;
+(function injectWideStyles() {
+  const st = document.createElement('style');
+  st.textContent = `@media ${WIDE_Q} {
+  #cols { display: flex; gap: 12px; padding: 12px 14px 0; overflow: hidden; }
+  #cols .col { position: relative !important; inset: auto !important; flex: 1 1 0; min-width: 0; transform: none !important; transition: none !important;
+    visibility: visible !important; pointer-events: auto !important; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px 10px 0 0;
+    scrollbar-width: thin; touch-action: auto; }
+  #cols .col::before { content: attr(aria-label); display: block; position: sticky; top: 0; z-index: 6; padding: 13px 16px; font-size: 16px; font-weight: 800;
+    background: var(--surface); border-bottom: 3px solid var(--line); }
+  #cols .col .pill { top: 56px; }
+  .tabs { position: fixed; right: 22px; bottom: 22px; z-index: 20; width: auto; background: none; border: 0; padding: 0; }
+  .tabs .tab { display: none; }
+  .tabs .compose-btn { flex: none; margin: 0; padding: 14px 26px; font-size: 16px; border-radius: 999px; box-shadow: 0 6px 18px rgba(0,0,0,.35); cursor: pointer; }
+  .composer { left: 50%; right: auto; top: 7vh; width: 580px; max-width: 94vw; height: auto; max-height: 86vh; transform: translateX(-50%); border-radius: 14px; overflow-y: auto;
+    box-shadow: 0 0 0 100vmax rgba(0,0,0,.5); }
+  .composer textarea { min-height: 160px; }
+  .menu { align-items: center; justify-content: center; }
+  .menu-card { width: 440px; max-width: 94vw; border-radius: 14px; }
+  .prof { left: auto; width: 500px; max-width: 100vw; box-shadow: -8px 0 28px rgba(0,0,0,.4); border-left: 1px solid var(--rule); }
+  .post { cursor: default; }
+}`;
+  document.head.append(st);
+})();
+
 // 背景テーマ: 白 / 黒 / 動画色(青みのグレー)。選んだものを覚えておく
 const THEMES = {
   white: { name: '白', bg: '#F4F6F8', css: ':root, :root * { color-scheme: light; } :root { --bg:#F4F6F8; --surface:#FFFFFF; --ink:#101820; --sub:#5B6773; --rule:#DDE2E8; --home:#0B6BCB; --local:#138A5B; --notif:#D9530A; --danger:#C62828; }' },
@@ -579,7 +607,7 @@ function renderItem(c, it) {
 // アプリを開いている間に通知が来たら、画面の上にポップアップで知らせる(タップで通知タブへ)
 let popTimer;
 function popupNotif(list) {
-  if (document.visibilityState !== 'visible') return;
+  if (document.visibilityState !== 'visible' || isWide()) return;
   const n = list[0];
   const a = n.account || {};
   const name = a.display_name || a.username || '';
@@ -1006,6 +1034,7 @@ if (window.visualViewport) {
 cText.addEventListener('input', () => { if (!C.reply && !C.edit) store.set('tl.draft', cText.value); updateCompose(); });
 cCw.addEventListener('input', updateCompose);
 cVis.addEventListener('change', () => store.set('tl.vis', cVis.value));
+cText.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); cSend.click(); } });
 $('#cCwBtn').addEventListener('click', (e) => {
   cCw.hidden = !cCw.hidden;
   e.currentTarget.setAttribute('aria-pressed', String(!cCw.hidden));
