@@ -303,6 +303,7 @@ const ICON = {
   reply: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v3"/>',
   boost: '<path d="m17 2 4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="m7 22-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
   fav: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.2 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/>',
 };
 function icon(name) {
@@ -406,6 +407,19 @@ const isWide = () => window.matchMedia(WIDE_Q).matches;
   .react.me { border-color: var(--home); background: color-mix(in srgb, var(--home) 16%, transparent); }
   .react.me .rn { color: var(--ink); font-weight: 700; }
   .react:disabled { opacity: .5; }
+  .rp-back { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.45); display: flex; align-items: flex-end; justify-content: center; }
+  .rp { width: 100%; max-width: 460px; max-height: 70vh; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 16px 16px 0 0; }
+  .rp-hd { display: flex; justify-content: space-between; align-items: center; }
+  .rp-x { border: 0; background: none; color: var(--sub); font-size: 24px; line-height: 1; padding: 0 6px; }
+  .rp-q { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg); color: var(--ink); font-size: 16px; }
+  .rp-list { overflow-y: auto; min-height: 90px; flex: 1; }
+  .rp-grid { display: flex; flex-wrap: wrap; gap: 2px; }
+  .rp-e { width: 42px; height: 42px; padding: 4px; border: 0; background: none; border-radius: 8px; font-size: 26px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+  .rp-e:active, .rp-e:hover { background: var(--rule); }
+  .rp-e img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .rp-cat { margin: 8px 0 2px; font-size: 12px; color: var(--sub); }
+  .rp-note { padding: 14px 4px; color: var(--sub); font-size: 14px; }
+  @media (min-width: 900px) { .rp-back { align-items: center; } .rp { border-radius: 14px; } }
   @media (max-width: 899.98px) {
     .composer { top: auto; bottom: 0; height: 58vh; border-radius: 16px 16px 0 0; border-top: 1px solid var(--rule); box-shadow: 0 -10px 30px rgba(0,0,0,.45); padding-top: 0; }
   }`;
@@ -536,6 +550,54 @@ function reactionsRow(s) {
   return row;
 }
 
+// ---------- リアクション選択(よく使う絵文字 + このサーバーのカスタム絵文字) ----------
+const QUICK_EMOJI = ['👍','❤️','😆','😂','🥹','😭','😍','🤔','😮','🎉','🙏','👏','🔥','✨','💯','👀','😊','🥰','😇','🤣','😅','😢','😡','🫶','💪','🙌','🍻','☕','🌸','⭐'];
+let customEmojiCache = null;
+async function loadCustomEmojis() {
+  if (customEmojiCache) return customEmojiCache;
+  try { customEmojiCache = await api('/api/v1/custom_emojis'); } catch { customEmojiCache = []; }
+  if (!Array.isArray(customEmojiCache)) customEmojiCache = customEmojiCache.items || [];
+  return customEmojiCache;
+}
+async function sendReaction(s, emoji, close) {
+  try {
+    const upd = await api(`/api/v1/statuses/${s.id}/reaction`, { method: 'PUT', body: { emoji } });
+    replaceStatus(upd.boost ? nSt(upd.boost) : upd);
+    close();
+  } catch (e) { toast(`リアクションできませんでした: ${e.message}`); }
+}
+function openReactPicker(s) {
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const back = el('div', { class: 'rp-back' });
+  const box = el('div', { class: 'rp', role: 'dialog', 'aria-label': 'リアクションを選ぶ' });
+  const close = () => { back.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  back.addEventListener('click', (e) => { if (e.target === back) close(); });
+  const q = el('input', { class: 'rp-q', type: 'search', placeholder: 'カスタム絵文字を検索', autocomplete: 'off' });
+  const quick = el('div', { class: 'rp-grid' });
+  for (const u of QUICK_EMOJI) quick.append(el('button', { type: 'button', class: 'rp-e', text: u, onclick: () => sendReaction(s, u, close) }));
+  const list = el('div', { class: 'rp-list' }, el('div', { class: 'rp-note', text: '読み込み中…' }));
+  box.append(el('div', { class: 'rp-hd' }, el('b', { text: 'リアクション' }), el('button', { type: 'button', class: 'rp-x', text: '×', 'aria-label': '閉じる', onclick: close })), quick, q, list);
+  back.append(box); document.body.append(back);
+  const draw = (all) => {
+    const w = q.value.trim().toLowerCase().replace(/:/g, '');
+    const hit = all.filter((e) => !w || e.shortcode.toLowerCase().includes(w) || (e.aliases || []).some((a) => a.toLowerCase().includes(w)));
+    list.textContent = '';
+    if (!hit.length) { list.append(el('div', { class: 'rp-note', text: all.length ? '見つかりません' : 'カスタム絵文字はありません' })); return; }
+    const cats = new Map();
+    for (const e of hit.slice(0, 600)) { const c = e.category || ''; if (!cats.has(c)) cats.set(c, []); cats.get(c).push(e); }
+    for (const [c, es] of cats) {
+      if (c) list.append(el('div', { class: 'rp-cat', text: c }));
+      const g = el('div', { class: 'rp-grid' });
+      for (const e of es) g.append(el('button', { type: 'button', class: 'rp-e', title: ':' + e.shortcode + ':', onclick: () => sendReaction(s, ':' + e.shortcode + ':', close) },
+        el('img', { src: still ? (e.static_url || e.url) : (e.url || e.static_url), alt: ':' + e.shortcode + ':', loading: 'lazy' })));
+      list.append(g);
+    }
+  };
+  loadCustomEmojis().then((all) => { draw(all); q.addEventListener('input', () => draw(all)); });
+}
+
 function renderStatus(st, { notice } = {}) {
   const s = st.reblog || st;
   const a = s.account;
@@ -556,6 +618,7 @@ function renderStatus(st, { notice } = {}) {
     actBtn('reply', '返信', s.replies_count, false, () => openCompose(s)),
     actBtn('boost', 'ブースト', s.reblogs_count, s.reblogged, (e) => toggle(s, 'reblog', e.currentTarget)),
     actBtn('fav', 'お気に入り', s.favourites_count, s.favourited, (e) => toggle(s, 'favourite', e.currentTarget)));
+  acts.append(actBtn('smile', 'リアクション', 0, false, () => openReactPicker(s)));
   if (S && S.me && a.id === S.me.id) acts.append(actBtn('edit', '編集', 0, false, () => openEdit(s)));
   body.append(acts);
   const av = el('img', { class: 'av', src: a.avatar_static || a.avatar, alt: '', loading: 'lazy' });
